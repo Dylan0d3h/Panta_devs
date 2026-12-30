@@ -21,6 +21,14 @@ COLUNAS_USADAS = [
 COLUNAS_DETALHE_FOCO = ["municipio", "estado", "bioma", "numero_dias_sem_chuva", "precipitacao", "risco_fogo", "frp"]
 
 
+# Nome do estado sem acento -> com acento (como o INPE grava hoje)
+ESTADOS_COM_ACENTO = {
+    "AMAPA": "AMAPÁ", "CEARA": "CEARÁ", "ESPIRITO SANTO": "ESPÍRITO SANTO", "GOIAS": "GOIÁS",
+    "MARANHAO": "MARANHÃO", "PARA": "PARÁ", "PARAIBA": "PARAÍBA", "PARANA": "PARANÁ",
+    "PIAUI": "PIAUÍ", "RONDONIA": "RONDÔNIA", "SAO PAULO": "SÃO PAULO",
+}
+
+
 def _texto_cql(valor: str) -> str:
     """Escapa um texto para usar dentro de aspas simples no CQL (o apóstrofo
     vira dois apóstrofos). Sem isso, municípios como "Olhos d'Água" quebram
@@ -37,7 +45,9 @@ def _montar_cql_filter(data_inicio: date, data_fim: date, nome_estado: str = Non
     if nome_estado:
         # Igualdade exata: com ILIKE '%PARA%' vinham também PARAIBA e PARANA,
         # e 'MATO GROSSO' trazia junto o MATO GROSSO DO SUL.
-        partes.append(f"estado = '{_texto_cql(nome_estado)}'")
+        # O INPE já usou o nome sem acento (PIAUI) e agora usa com acento (PIAUÍ): aceita os dois
+        variantes = sorted({nome_estado, ESTADOS_COM_ACENTO.get(nome_estado, nome_estado)})
+        partes.append("(" + " OR ".join(f"estado = '{_texto_cql(v)}'" for v in variantes) + ")")
 
     if municipio:
         # Nome inteiro (sem curingas), sem diferenciar maiúsculas; testa a

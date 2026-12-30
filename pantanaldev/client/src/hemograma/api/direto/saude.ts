@@ -114,15 +114,14 @@ export async function saudeEstatica(consulta: Consulta, signal?: AbortSignal): P
   const faltando = [...pedidos.keys()].filter((ano) => !disponiveis.includes(ano));
 
   if (faltando.length === pedidos.size) {
-    if (!leituraRapida) {
-      throw new ErroFonte(
-        `Os dados de saúde de ${uf} para ${faltando.join(" e ")} ainda não estão no site. ` +
-          `Anos disponíveis: ${disponiveis.join(", ")}. ${MENSAGEM_GERAR}`,
-        404,
-      );
-    }
-    // Leitura rápida: usa o ano mais recente que já foi gerado
+    // Nenhum ano pedido está no site (ex: período recente, que o DATASUS ainda
+    // não publicou): mostra o ano mais recente disponível, avisando na tela.
     const ano = disponiveis[disponiveis.length - 1];
+    if (!leituraRapida) {
+      aviso =
+        `O DATASUS ainda não publicou os dados de saúde de ${faltando.join(" e ")} ` +
+        `(ele publica com meses de atraso). Por isso, aqui aparece o ano de ${ano}, o mais recente disponível.`;
+    }
     inicio = `${ano}-01-01`;
     fim = `${ano}-12-31`;
     pedidos = mesesPorAno(inicio, fim);

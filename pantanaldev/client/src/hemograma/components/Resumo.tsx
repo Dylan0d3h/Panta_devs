@@ -233,7 +233,7 @@ export function Indicadores({ consulta, consultas }: { consulta: Consulta; consu
           icone={ICONES_FONTES.saude}
           corIcone="bg-violet-100 text-violet-700"
           valor={numero(s.total_internacoes, 0)}
-          detalhe={consulta.saudeInicio ? `Respiratórias ligadas à fumaça · ${periodoSaudeTexto(consulta, s)}` : "Doenças respiratórias ligadas à fumaça"}
+          detalhe={consulta.saudeInicio || s.periodo?.aviso ? `Respiratórias ligadas à fumaça · ${periodoSaudeTexto(consulta, s)}` : "Doenças respiratórias ligadas à fumaça"}
           ajuda="Internações pelo SUS no estado, por pneumonia, asma, bronquite, DPOC e outras doenças respiratórias que a literatura associa à fumaça."
         />,
         <Indicador
@@ -242,7 +242,7 @@ export function Indicadores({ consulta, consultas }: { consulta: Consulta; consu
           icone={ICONES_FONTES.saude}
           corIcone="bg-slate-100 text-slate-600"
           valor={numero(s.total_obitos, 0)}
-          detalhe={consulta.saudeInicio ? `Pelas mesmas doenças · ${periodoSaudeTexto(consulta, s)}` : "Pelas mesmas doenças"}
+          detalhe={consulta.saudeInicio || s.periodo?.aviso ? `Pelas mesmas doenças · ${periodoSaudeTexto(consulta, s)}` : "Pelas mesmas doenças"}
           ajuda="Óbitos registrados no SIM (DATASUS) de moradores do estado. Anos muito recentes podem ainda não estar publicados."
         />,
       );

@@ -15,6 +15,7 @@ import {
   NOMES_ESTADOS_SEM_ACENTO,
   semAcento,
 } from "./comum";
+import { nomeDoEstado } from "../../lib/estados";
 
 const WFS = "https://terrabrasilis.dpi.inpe.br/queimadas/geoserver/ows";
 const COLUNAS = [
@@ -122,7 +123,12 @@ function cql(valor: string): string {
 function filtro(inicio: string, fim: string, uf: string, municipio: string): string {
   const partes = [
     `data_hora_gmt DURING ${inicio}T00:00:00Z/${fim}T23:59:59Z`,
-    `estado = '${cql(NOMES_ESTADOS_SEM_ACENTO[uf])}'`,
+    // O INPE já usou o nome sem acento (PIAUI) e agora usa com acento (PIAUÍ): aceita os dois
+    "(" +
+      [...new Set([NOMES_ESTADOS_SEM_ACENTO[uf], nomeDoEstado(uf).toUpperCase()])]
+        .map((nome) => `estado = '${cql(nome)}'`)
+        .join(" OR ") +
+      ")",
   ];
   if (municipio) {
     const variantes = [...new Set([municipio, semAcento(municipio)])].sort();
@@ -146,10 +152,10 @@ async function baixarAno(ano: number, inicio: string, fim: string, consulta: Con
   const pedir = async () => {
     const resposta = await buscar(`${WFS}?${params}`, {
       signal,
-      tempoLimite: 60_000,
-      erroRede: "Não foi possível acessar o INPE direto do navegador.",
+      tempoLimite: 45_000,
+      erroRede: "o INPE não respondeu",
     });
-    if (!resposta.ok) throw new ErroFonte(`O INPE respondeu com erro ${resposta.status}.`, resposta.status);
+    if (!resposta.ok) throw new ErroFonte(`o INPE respondeu com erro ${resposta.status}`, resposta.status);
     return (await resposta.text()).trim();
   };
 
@@ -159,7 +165,7 @@ async function baixarAno(ano: number, inicio: string, fim: string, consulta: Con
     corpo = await pedir();
   }
   if (!corpo) return [];
-  if (corpo.startsWith("<")) throw new ErroFonte(`O INPE recusou a consulta: ${corpo.slice(0, 200)}`);
+  if (corpo.startsWith("<")) throw new ErroFonte(`o INPE recusou a consulta: ${corpo.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 200)}`);
 
   const [cabecalho, ...linhas] = lerCsv(corpo);
   const focos: Foco[] = [];
@@ -199,7 +205,11 @@ function dataBr(iso: string): string {
   return `${d}/${m}/${a}`;
 }
 
-async function focosDoArquivo(consulta: Consulta, signal?: AbortSignal): Promise<{ focos: Foco[]; aviso: string }> {
+async function focosDoArquivo(
+  consulta: Consulta,
+  motivo: string,
+  signal?: AbortSignal,
+): Promise<{ focos: Foco[]; aviso: string }> {
   const resposta = await buscar(arquivoDoSite(`dados/queimadas/${consulta.estado}.json`), {
     signal,
     tempoLimite: 30_000,
@@ -208,8 +218,9 @@ async function focosDoArquivo(consulta: Consulta, signal?: AbortSignal): Promise
   const dados = resposta.ok ? ((await resposta.json().catch(() => null)) as ArquivoQueimadas | null) : null;
   if (!dados?.linhas) {
     throw new ErroFonte(
-      `Não foi possível buscar as queimadas direto do INPE, e o site não tem o arquivo de queimadas de ${consulta.estado}. ` +
-        'Gere com "python gerar_dados_estaticos.py --queimadas" e envie a pasta dados pelo FTP.',
+      `Não foi possível buscar as queimadas direto do INPE: ${motivo}. O site também não tem o arquivo de reserva de ${consulta.estado}. ` +
+        'Ligue a reserva de queimadas na publicação automática (variável QUEIMADAS_RESERVA) ou rode ' +
+        '"python gerar_dados_estaticos.py --sem-saude --queimadas" e publique de novo.',
     );
   }
 
@@ -319,20 +330,20 @@ function montarResposta(focos: Foco[], consulta: Consulta, aviso: string | null,
   };
 }
 
-// Se o navegador não conseguiu falar com o INPE uma vez (bloqueio de acesso
-// entre sites), não adianta tentar de novo a cada busca nesta visita.
-let inpeInacessivel = false;
-
 export async function queimadasDireto(consulta: Consulta, signal?: AbortSignal): Promise<RespostaQueimadas> {
   const inicio = performance.now();
-  try {
-    if (inpeInacessivel) throw new ErroFonte("INPE inacessível nesta visita.");
-    const focos = await focosDoInpe(consulta, signal);
-    return montarResposta(focos, consulta, null, inicio);
-  } catch (erro) {
-    if (foiCancelado(erro, signal)) throw erro;
-    if (erro instanceof ErroFonte && erro.status === 0) inpeInacessivel = true;
-    const { focos, aviso } = await focosDoArquivo(consulta, signal);
-    return montarResposta(focos, consulta, aviso, inicio);
+  let motivo = "";
+  // Tenta o INPE até 2 vezes (ele às vezes demora ou falha de vez em quando)
+  for (let tentativa = 1; tentativa <= 2; tentativa++) {
+    try {
+      const focos = await focosDoInpe(consulta, signal);
+      return montarResposta(focos, consulta, null, inicio);
+    } catch (erro) {
+      if (foiCancelado(erro, signal)) throw erro;
+      motivo = erro instanceof Error ? erro.message : String(erro);
+      console.warn(`[Hemograma] Falha ao buscar no INPE (tentativa ${tentativa}):`, erro);
+    }
   }
+  const { focos, aviso } = await focosDoArquivo(consulta, motivo, signal);
+  return montarResposta(focos, consulta, aviso, inicio);
 }

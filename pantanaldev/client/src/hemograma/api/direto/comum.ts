@@ -48,7 +48,8 @@ export async function buscar(
     return await fetch(url, { signal: sinal });
   } catch (erro) {
     if (signal?.aborted) throw new DOMException("Cancelado", "AbortError");
-    throw new ErroFonte(erroRede);
+    if (sinal.aborted) throw new ErroFonte(`${erroRede} (demorou mais de ${Math.round(tempoLimite / 1000)} s para responder)`);
+    throw new ErroFonte(`${erroRede} (falha de conexão)`);
   } finally {
     limpar();
   }

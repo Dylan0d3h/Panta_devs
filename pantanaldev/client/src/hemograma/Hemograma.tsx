@@ -207,7 +207,11 @@ export default function Hemograma() {
                 queimadas={quer("queimadas") ? queimadas.data : undefined}
                 clima={quer("clima") ? clima.data : undefined}
                 // Com período próprio, a saúde não entra no mês a mês (são meses diferentes)
-                saude={quer("saude") && !consulta.saudeInicio ? saude.data : undefined}
+                saude={
+                  quer("saude") && !consulta.saudeInicio && (!saude.data?.periodo || saude.data.periodo.inicio === consulta.dataInicio)
+                    ? saude.data
+                    : undefined
+                }
               />
             )}
 
