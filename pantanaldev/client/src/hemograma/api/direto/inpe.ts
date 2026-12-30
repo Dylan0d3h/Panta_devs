@@ -120,36 +120,56 @@ function cql(valor: string): string {
   return valor.replace(/'/g, "''");
 }
 
-function filtro(inicio: string, fim: string, uf: string, municipio: string): string {
-  const partes = [
-    `data_hora_gmt DURING ${inicio}T00:00:00Z/${fim}T23:59:59Z`,
-    // O INPE já usou o nome sem acento (PIAUI) e agora usa com acento (PIAUÍ): aceita os dois
-    "(" +
-      [...new Set([NOMES_ESTADOS_SEM_ACENTO[uf], nomeDoEstado(uf).toUpperCase()])]
-        .map((nome) => `estado = '${cql(nome)}'`)
-        .join(" OR ") +
-      ")",
+
+// Código IBGE de cada estado. O INPE grava esse código na coluna id_1 (ex: 22 = Piauí,
+// 50 = Mato Grosso do Sul), o que evita depender da grafia do nome.
+const CODIGO_IBGE_UF: Record<string, number> = {
+  RO: 11, AC: 12, AM: 13, RR: 14, PA: 15, AP: 16, TO: 17, MA: 21, PI: 22, CE: 23, RN: 24, PB: 25,
+  PE: 26, AL: 27, SE: 28, BA: 29, MG: 31, ES: 32, RJ: 33, SP: 35, PR: 41, SC: 42, RS: 43,
+  MS: 50, MT: 51, GO: 52, DF: 53,
+};
+
+/** Nome sem acento, em maiúsculas e com espaços simples, para comparar nomes. */
+function normalizarNome(nome: string | null | undefined): string {
+  return semAcento(nome ?? "").toUpperCase().replace(/[^A-Z0-9]+/g, " ").trim();
+}
+
+/**
+ * Filtros do estado, do mais confiável para o reserva:
+ *  1. pelo código IBGE (id_1) OU pelo nome: nomes com acento (GOIÁS, SÃO PAULO)
+ *     não funcionavam, porque o acento se perde no caminho até o INPE;
+ *  2. só pelo nome (com e sem acento), caso a camada não tenha a coluna id_1.
+ * O resultado é sempre conferido aqui no site pelo nome do estado, sem acento.
+ */
+function filtrosDoEstado(inicio: string, fim: string, uf: string): string[] {
+  const periodo = `data_hora_gmt DURING ${inicio}T00:00:00Z/${fim}T23:59:59Z`;
+  const nomes = [...new Set([NOMES_ESTADOS_SEM_ACENTO[uf], nomeDoEstado(uf).toUpperCase()])].map(
+    (nome) => `estado = '${cql(nome)}'`,
+  );
+  return [
+    `${periodo} AND (id_1 = ${CODIGO_IBGE_UF[uf]} OR ${nomes.join(" OR ")})`,
+    `${periodo} AND (${nomes.join(" OR ")})`,
   ];
-  if (municipio) {
-    const variantes = [...new Set([municipio, semAcento(municipio)])].sort();
-    partes.push("(" + variantes.map((v) => `municipio ILIKE '${cql(v)}'`).join(" OR ") + ")");
-  }
-  return partes.join(" AND ");
+}
+
+function textoDoErro(corpo: string): string {
+  return corpo.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 200);
 }
 
 async function baixarAno(ano: number, inicio: string, fim: string, consulta: Consulta, signal?: AbortSignal): Promise<Foco[]> {
   const anoAtual = Number(hojeBrasilia().slice(0, 4));
   const camada = ano === anoAtual ? "dados_abertos:focos_ano_atual_br_todosats" : `dados_abertos:focos_${ano}_br_todosats`;
-  const params = new URLSearchParams({
-    service: "WFS",
-    version: "2.0.0",
-    request: "GetFeature",
-    typeName: camada,
-    outputFormat: "csv",
-    CQL_FILTER: filtro(inicio, fim, consulta.estado, consulta.municipio.trim()),
-    propertyName: COLUNAS.join(","),
-  });
-  const pedir = async () => {
+
+  const pedir = async (filtro: string, comColunas: boolean) => {
+    const params = new URLSearchParams({
+      service: "WFS",
+      version: "2.0.0",
+      request: "GetFeature",
+      typeName: camada,
+      outputFormat: "csv",
+      CQL_FILTER: filtro,
+    });
+    if (comColunas) params.set("propertyName", COLUNAS.join(","));
     const resposta = await buscar(`${WFS}?${params}`, {
       signal,
       tempoLimite: 45_000,
@@ -159,20 +179,33 @@ async function baixarAno(ano: number, inicio: string, fim: string, consulta: Con
     return (await resposta.text()).trim();
   };
 
-  let corpo = await pedir();
-  if (corpo.startsWith("<") && corpo.toLowerCase().includes("propert")) {
-    params.delete("propertyName");
-    corpo = await pedir();
+  let corpo = "";
+  let recusa = "";
+  for (const filtro of filtrosDoEstado(inicio, fim, consulta.estado)) {
+    corpo = await pedir(filtro, true);
+    // Se o INPE não aceitar a lista de colunas, pede todas
+    if (corpo.startsWith("<") && corpo.toLowerCase().includes("propert") && !corpo.includes("id_1")) {
+      corpo = await pedir(filtro, false);
+    }
+    if (!corpo.startsWith("<")) break; // deu certo (CSV ou vazio)
+    recusa = textoDoErro(corpo);
+    console.warn("[Hemograma] O INPE recusou o filtro, tentando outro:", filtro, recusa);
   }
+  if (corpo.startsWith("<")) throw new ErroFonte(`o INPE recusou a consulta: ${recusa}`);
   if (!corpo) return [];
-  if (corpo.startsWith("<")) throw new ErroFonte(`o INPE recusou a consulta: ${corpo.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 200)}`);
 
   const [cabecalho, ...linhas] = lerCsv(corpo);
+  const estado = NOMES_ESTADOS_SEM_ACENTO[consulta.estado];
+  const municipio = normalizarNome(consulta.municipio);
   const focos: Foco[] = [];
   for (const valores of linhas) {
     const registro = Object.fromEntries(cabecalho.map((c, i) => [c, valores[i]]));
     const foco = paraFoco(registro);
-    if (foco) focos.push(foco);
+    if (!foco) continue;
+    if (foco.estado && normalizarNome(foco.estado) !== estado) continue;
+    // O município é separado aqui (o filtro do INPE por município falhava com acentos)
+    if (municipio && normalizarNome(foco.municipio) !== municipio) continue;
+    focos.push(foco);
   }
   return focos;
 }
@@ -224,7 +257,7 @@ async function focosDoArquivo(
     );
   }
 
-  const municipio = semAcento(consulta.municipio.trim()).toUpperCase();
+  const municipio = normalizarNome(consulta.municipio);
   const inicioMs = Date.parse(`${consulta.dataInicio}T00:00:00Z`);
   const fimMs = Date.parse(`${consulta.dataFim}T23:59:59Z`);
   const focos: Foco[] = [];
@@ -232,7 +265,7 @@ async function focosDoArquivo(
     const registro = Object.fromEntries(dados.colunas.map((c, i) => [c, valores[i]]));
     const foco = paraFoco(registro);
     if (!foco || foco.quando === null || foco.quando < inicioMs || foco.quando > fimMs) continue;
-    if (municipio && semAcento(foco.municipio ?? "").toUpperCase() !== municipio) continue;
+    if (municipio && normalizarNome(foco.municipio) !== municipio) continue;
     focos.push(foco);
   }
 
